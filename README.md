@@ -354,9 +354,7 @@ cd frontend && npm run build && cd .. # build frontend sans erreur
 
 ## Auteure
 
-**Salma Tammari** — [salmatammari2004@gmail.com](mailto:salmatammari2004@gmail.com)  
-Université Mohammed V · Faculté des Sciences — Rabat
-
+**Salma Tammari**
 ---
 
 *Les vidéos de référence ne sont pas versionnées. Le dossier `data/` est exclu du dépôt Git (.gitignore). Les sauvegardes de base (`outputs/*.sql`) sont également exclues.*
