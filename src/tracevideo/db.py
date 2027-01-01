@@ -9,7 +9,8 @@ load_dotenv()
 SQL_DIR = Path(__file__).parent / "sql"
 
 
-def connect():
+def connect(**options):
+    """Seul point de connexion du projet. Exemple : connect(row_factory=dict_row)."""
     return psycopg.connect(
         host=os.environ["POSTGRES_HOST"],
         port=os.environ["POSTGRES_PORT"],
@@ -17,6 +18,7 @@ def connect():
         password=os.environ["POSTGRES_PASSWORD"],
         dbname=os.environ["POSTGRES_DB"],
         connect_timeout=3,
+        **options,
     )
 
 

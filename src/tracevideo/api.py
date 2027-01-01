@@ -1,17 +1,15 @@
-import os
 import shutil
 import uuid
 from pathlib import Path
 
 import psycopg
-from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 from pydantic import BaseModel
 
-load_dotenv()
+from tracevideo.db import connect
 
 app = FastAPI(
     title="TraceVideo API",
@@ -26,18 +24,6 @@ ALLOWED = {
     ".jpg", ".jpeg", ".png",
 }  # fmt: skip
 MAX_BYTES = 200 * 1024 * 1024
-
-
-def connect(**kwargs):
-    return psycopg.connect(
-        host=os.environ["POSTGRES_HOST"],
-        port=os.environ["POSTGRES_PORT"],
-        user=os.environ["POSTGRES_USER"],
-        password=os.environ["POSTGRES_PASSWORD"],
-        dbname=os.environ["POSTGRES_DB"],
-        connect_timeout=3,
-        **kwargs,
-    )
 
 
 @app.get("/health")

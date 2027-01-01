@@ -1,8 +1,9 @@
 import csv
 import subprocess
 
+from tracevideo.db import connect, migrate
 from tracevideo.index import index_pending
-from tracevideo.ingest import ingest
+from tracevideo.ingest import ingest, sha256
 from tracevideo.report import analyze
 
 
@@ -14,7 +15,18 @@ def make_video(path, source, tone):
     )  # fmt: skip
 
 
+def forget(*paths):
+    """Retire de la base les vidéos du test, et seulement elles."""
+    with connect() as db:
+        db.execute(
+            "DELETE FROM videos WHERE id IN "
+            "(SELECT video_id FROM media_files WHERE file_hash = ANY(%s))",
+            ([sha256(p) for p in paths],),
+        )
+
+
 def test_end_to_end(tmp_path, monkeypatch):
+    migrate()
     monkeypatch.chdir(tmp_path)
     sweep = "aevalsrc=0.4*sin(2*PI*(300+150*t)*t*(1+0.3*sin(3*t))):d=12"
     make_video(tmp_path / "a.mp4", "testsrc2=size=320x240:rate=10", sweep)
@@ -27,6 +39,15 @@ def test_end_to_end(tmp_path, monkeypatch):
         writer.writerow(["b.mp4", "CC0", "", ""])
         writer.writerow(["bad.mp4", "CC0", "", ""])
 
+    archive = (tmp_path / "a.mp4", tmp_path / "b.mp4")
+    forget(*archive)  # restes d'une exécution interrompue
+    try:
+        check_pipeline(tmp_path)
+    finally:
+        forget(*archive)
+
+
+def check_pipeline(tmp_path):
     first = ingest(tmp_path / "m.csv")
     second = ingest(tmp_path / "m.csv")
     assert first["rejected"] == 1
