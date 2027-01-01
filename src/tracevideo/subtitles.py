@@ -3,24 +3,26 @@
 import re
 import subprocess
 
-TIME = re.compile(r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})")
+TIME = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?")
 
 
-def _ms(text):
-    h, m, s, ms = TIME.search(text).groups()
+def _ms(match):
+    h, m, s, ms = match.groups()
+    ms = (ms or "0").ljust(3, "0")
     return ((int(h or 0) * 60 + int(m)) * 60 + int(s)) * 1000 + int(ms)
 
 
 def parse_subtitles(content):
+    """Lit un SRT ou un VTT. Un bloc dont l'heure est illisible est ignoré."""
     cues = []
     for block in re.split(r"\n\s*\n", content.replace("\r\n", "\n")):
         lines = block.strip().split("\n")
         for i, line in enumerate(lines):
             if "-->" in line:
-                start, end = line.split("-->")
+                start, end = (TIME.search(x) for x in line.split("-->", 1))
                 text = " ".join(lines[i + 1 :])
                 text = re.sub(r"<[^>]+>|\{[^}]+\}", "", text).strip()
-                if text:
+                if text and start and end:
                     cues.append(
                         {"start_ms": _ms(start), "end_ms": _ms(end), "text": text}
                     )
@@ -35,6 +37,8 @@ def ocr_frames(frames, lang="fra+eng"):
     cues = []
     for t_ms, path in frames:
         image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if image is None:  # image supprimée ou illisible
+            continue
         crop = image[image.shape[0] * 2 // 3 :]
         crop = cv2.resize(crop, None, fx=2, fy=2)
         _, binary = cv2.threshold(crop, 200, 255, cv2.THRESH_BINARY_INV)

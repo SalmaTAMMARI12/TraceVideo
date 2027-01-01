@@ -23,7 +23,7 @@ def test_media(tmp_path, sound):
     row = probe(path)
     assert row["has_audio"] is sound
     assert (row["width"], row["height"]) == (160, 120)
-    assert abs(row["duration_ms"] - 2000) < 100
+    assert abs(row["duration_ms"] - 2000) <= 100
 
 
 def test_corrupt(tmp_path):

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import psycopg
 from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 from pydantic import BaseModel
@@ -24,6 +24,12 @@ ALLOWED = {
     ".jpg", ".jpeg", ".png",
 }  # fmt: skip
 MAX_BYTES = 200 * 1024 * 1024
+
+
+@app.exception_handler(psycopg.OperationalError)
+def database_down(_request, _exc):
+    """Base arrêtée : réponse claire au lieu d'une erreur 500."""
+    return JSONResponse({"detail": "Base de données indisponible"}, status_code=503)
 
 
 @app.get("/health")

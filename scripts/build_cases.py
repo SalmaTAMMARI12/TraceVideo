@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 
 from tracevideo.db import connect
+from tracevideo.stopwords import STOPWORDS, stopwords_for
+from tracevideo.verify import keywords, negations, words
 
 OUT = Path("data/requetes")
 FIELDS = ["file", "caption", "subtitles", "expected"]
@@ -25,26 +27,70 @@ def reference_pick():
     return rows
 
 
-def whisper_cues():
+def loudest_video(default):
+    """Vidéo ayant le plus d'empreintes : la meilleure pour tester le son."""
     with connect() as db:
         row = db.execute(
-            "SELECT video_id FROM subtitles WHERE origin IN ('whisper','file') "
-            "ORDER BY video_id LIMIT 1"
+            "SELECT m.path, m.duration_ms FROM media_files m "
+            "JOIN audio_fingerprints f ON f.video_id = m.video_id "
+            "GROUP BY m.path, m.duration_ms ORDER BY count(*) DESC LIMIT 1"
         ).fetchone()
-        if not row:
-            return None, []
-        text = db.execute(
-            "SELECT text FROM subtitles WHERE video_id=%s "
-            "AND origin IN ('whisper','file') ORDER BY start_ms",
-            (row[0],),
+    return row or default
+
+
+def spoken_sentence():
+    """Une vraie phrase transcrite, de préférence avec un nombre, sans négation."""
+    with connect() as db:
+        rows = db.execute(
+            "SELECT s.video_id, m.path, s.start_ms, s.end_ms, s.text "
+            "FROM subtitles s JOIN media_files m ON m.video_id = s.video_id "
+            "WHERE s.origin = 'whisper' AND m.has_audio "
+            "AND s.end_ms - s.start_ms BETWEEN 1500 AND 10000 "
+            "ORDER BY s.video_id, s.start_ms"
         ).fetchall()
-    return row[0], [r[0] for r in text]
+    usable = [
+        r
+        for r in rows
+        if len(r[4].split()) >= 5
+        and not negations(r[4])
+        and keywords(r[4], stopwords_for(words(r[4])))
+    ]
+    return min(usable, key=lambda r: not re.search(r"\d", r[4]), default=None)
+
+
+def altered_sentences(text):
+    """Versions falsifiées de la phrase : {nom: (texte, alerte attendue)}."""
+    common = stopwords_for(words(text))
+    tokens = text.split()
+    negation = {STOPWORDS["en"]: "not", STOPWORDS["es"]: "no"}.get(common, "pas")
+    important = max(keywords(text, common), key=len)
+    other = "elephant" if important != "elephant" else "montagne"
+    changed = [other if important in words(t) else t for t in tokens]
+    if re.search(r"\d", text):
+        number = re.sub(r"\d+", lambda m: str(int(m.group()) + 1), text, count=1)
+    else:
+        number = f"{text} 3000"
+    return {
+        "srt_fidele": (text, "found_clean"),
+        "srt_nombre": (number, "anomaly:numeric"),
+        "srt_negation": (
+            " ".join([tokens[0], negation, *tokens[1:]]),
+            "anomaly:negation",
+        ),
+        "srt_mot": (" ".join(changed), "anomaly:word"),
+    }
+
+
+def srt_time(ms):
+    return f"00:{ms // 60000:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
 
 
 def make_video(dst, args, audio=None):
     cmd = ["ffmpeg", "-v", "error", "-y", *args]
     if audio:
-        cmd += ["-f", "lavfi", "-i", audio, "-shortest"]
+        cmd += ["-f", "lavfi", "-i", audio, "-map", "0:v", "-map", "1:a", "-shortest"]
+    if "-vf" not in args:  # le H.264 exige des dimensions paires
+        cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
     cmd += ["-pix_fmt", "yuv420p", str(dst)]
     run(cmd)
 
@@ -77,12 +123,28 @@ def build(limit_seconds=30):
             "-i",
             str(src),
             "-vf",
-            "crop=iw*0.8:ih*0.8,scale=iw:ih",
+            "crop=trunc(iw*0.4)*2:trunc(ih*0.4)*2",
         ],
     )
     make_video(
+        OUT / "copie_miroir.mp4",
+        ["-ss", str(start), "-t", str(span), "-i", str(src),
+         "-vf", "hflip,scale=trunc(iw/2)*2:trunc(ih/2)*2"],
+    )  # fmt: skip
+    cases.append(
+        {
+            "file": "copie_miroir.mp4",
+            "caption": "",
+            "subtitles": "",
+            "expected": "anomaly:mirror",
+        }
+    )
+    loud, loud_ms = loudest_video(refs[0][:2])
+    loud_start = loud_ms // 1000 // 2
+    loud_span = min(limit_seconds, max(loud_ms // 1000 - loud_start, 4))
+    make_video(
         OUT / "copie_son_remplace.mp4",
-        ["-ss", str(start), "-t", str(span), "-i", str(src), "-an"],
+        ["-ss", str(loud_start), "-t", str(loud_span), "-i", str(loud)],
         audio="sine=440",
     )
     for name in ("copie_extait", "copie_compressee", "copie_recadree"):
@@ -103,33 +165,28 @@ def build(limit_seconds=30):
         }
     )
 
-    video_id, cues = whisper_cues()
-    base = " ".join(cues[:3]) or "Reportage d actualite"
-    numeric = re.sub(r"\d+", lambda m: str(int(m.group()) + 1), base, count=1)
-    if numeric == base:
-        numeric = f"{base} 3000"
-    negated = base.split()
-    if len(negated) > 1:
-        negated.insert(1, "pas")
-        negated = " ".join(negated)
-    else:
-        negated = f"{base} pas"
-    for name, text in (("srt_nombre", numeric), ("srt_negation", negated)):
-        srt = OUT / f"{name}.srt"
-        srt.write_text(
-            f"1\n00:00:00,500 --> 00:00:04,500\n{text}\n\n",
-            encoding="utf-8",
+    spoken = spoken_sentence()
+    if spoken:
+        _, path, cue_start, cue_end, text = spoken
+        clip_start = max(cue_start - 2000, 0)
+        length = (cue_end - clip_start + 3000) / 1000
+        make_video(
+            OUT / "extrait_parole.mp4",
+            ["-ss", str(clip_start / 1000), "-t", str(length), "-i", str(path)],
         )
-        cases.append(
-            {
-                "file": "copie_extait.mp4",
-                "caption": "",
-                "subtitles": f"{name}.srt",
-                "expected": "anomaly:numeric"
-                if name.startswith("srt_nombre")
-                else "anomaly:negation",
-            }
-        )
+        times = " --> ".join(srt_time(t - clip_start) for t in (cue_start, cue_end))
+        for name, (sentence, expected) in altered_sentences(text).items():
+            (OUT / f"{name}.srt").write_text(
+                f"1\n{times}\n{sentence}\n\n", encoding="utf-8"
+            )
+            cases.append(
+                {
+                    "file": "extrait_parole.mp4",
+                    "caption": "",
+                    "subtitles": f"{name}.srt",
+                    "expected": expected,
+                }
+            )
 
     unknowns = [
         (
@@ -204,7 +261,11 @@ def build(limit_seconds=30):
         writer = csv.DictWriter(f, FIELDS)
         writer.writeheader()
         writer.writerows(cases)
-    return {"cases": len(cases), "source": str(src), "texte_reference_video": video_id}
+    return {
+        "cases": len(cases),
+        "source": str(src),
+        "video_parole": spoken[0] if spoken else None,
+    }
 
 
 if __name__ == "__main__":
