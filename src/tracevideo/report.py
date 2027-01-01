@@ -91,7 +91,9 @@ def analyze(path, caption="", subtitles="", query_id=None):
         report["warning"] = f"Transcription impossible : {type(exc).__name__}"
     if cues and reference:
         offset = best.get("ref_start_ms", 0)
-        report["anomalies"] += compare_cues(reference, cues, offset)
+        # Mots remplacés : seulement avec un SRT fourni. Sans SRT, les deux textes
+        # viennent de Whisper et leurs écarts sont surtout des erreurs d'écoute.
+        report["anomalies"] += compare_cues(reference, cues, offset, bool(provided))
     elif cues:
         report["warning"] = "Pas de texte de référence : paroles non comparées."
     elif not spoken:

@@ -5,9 +5,13 @@ import difflib
 import re
 import unicodedata
 
+from tracevideo.stopwords import stopwords_for
+
 NEGATIONS = {
     "ne", "pas", "jamais", "aucun", "aucune", "rien", "non",
-    "not", "no", "never", "none", "لا", "لم", "لن", "ليس", "ما", "ماشي",
+    "not", "no", "never", "none",
+    "nunca", "jamás", "ningún", "ninguno", "ninguna", "tampoco", "não",
+    "لا", "لم", "لن", "ليس", "ما", "ماشي",
 }  # fmt: skip
 MONTHS = {
     "janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6,
@@ -36,6 +40,9 @@ ALIASES = {
     "libya": "libye", "egypt": "egypte",
 }  # fmt: skip
 
+# Formes irrégulières : « won't » = « will not », « can't » = « can not ».
+CONTRACTIONS = {"ca": "can", "wo": "will", "sha": "shall"}
+
 
 def normalize(text):
     text = unicodedata.normalize("NFKD", text.lower().replace("’", "'"))
@@ -48,13 +55,59 @@ def numbers(text):
     return sorted(n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)?", joined))
 
 
+def expand_contractions(text):
+    """Anglais : « don't » devient « do not », « can't » devient « can not »."""
+    text = re.sub(r"\bcannot\b", "can not", text)
+    return re.sub(
+        r"\b(\w+)n't\b",
+        lambda m: f"{CONTRACTIONS.get(m[1], m[1])} not",
+        text,
+    )
+
+
 def words(text):
-    return re.findall(r"\w+", normalize(text).replace("n'", "ne "))
+    text = expand_contractions(normalize(text))
+    return re.findall(r"\w+", text.replace("n'", "ne "))
 
 
 def negations(text):
     plain = {normalize(w) for w in NEGATIONS}
     return sum(w in plain for w in words(text))
+
+
+def keywords(text, common):
+    """Mots importants : sans mots courants, négations, nombres ni lieux connus."""
+    ignored = common | {normalize(w) for w in NEGATIONS} | set(PLACES)
+    return [
+        w for w in words(text) if len(w) > 2 and w not in ignored and not w.isdigit()
+    ]
+
+
+def same_word(a, b):
+    """Vrai pour « hospital/hospitals » ; faux pour « legal/illegal »."""
+    if min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a)):
+        return True
+    return a[0] == b[0] and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def replaced_words(original, suspect):
+    """Mots importants remplacés par d'autres : [(avant, après)].
+
+    Un mot seulement ajouté ou retiré est ignoré : c'est souvent une
+    reformulation normale des sous-titres.
+    """
+    common = stopwords_for(words(original) + words(suspect))
+    old, new = keywords(original, common), keywords(suspect, common)
+    pairs = []
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace":
+            continue
+        before = [w for w in old[i1:i2] if not any(same_word(w, x) for x in new)]
+        after = [w for w in new[j1:j2] if not any(same_word(w, x) for x in old)]
+        if before and after:
+            pairs.append((" ".join(before), " ".join(after)))
+    return pairs
 
 
 def alert(kind, position, original, suspect, score, reason):
@@ -69,7 +122,7 @@ def alert(kind, position, original, suspect, score, reason):
     }
 
 
-def compare_text(original, suspect, position=0):
+def compare_text(original, suspect, position=0, check_words=True):
     """Compare la phrase de référence et la phrase suspecte."""
     score = round(
         difflib.SequenceMatcher(None, words(original), words(suspect)).ratio(), 3
@@ -84,6 +137,10 @@ def compare_text(original, suspect, position=0):
     new = {p for p in PLACES if p in words(suspect)}
     if old != new:
         alerts.append(alert("location", *args, "Les lieux cités diffèrent."))
+    if check_words and score >= 0.5:
+        for before, after in replaced_words(original, suspect):
+            reason = f"Mot important remplacé : {before} → {after}."
+            alerts.append(alert("word", *args, reason))
     if not alerts and score < 0.5:
         alerts.append(alert("text", *args, "Texte très différent (à relire)."))
     return alerts
@@ -111,7 +168,7 @@ def estimate_offset(reference, suspect):
     return sorted(deltas)[len(deltas) // 2] if deltas else 0
 
 
-def compare_cues(reference, suspect, ref_offset=0):
+def compare_cues(reference, suspect, ref_offset=0, check_words=True):
     """ref_offset : instant de référence moins instant de la requête."""
     alerts = []
     if not reference or not suspect:
@@ -132,7 +189,8 @@ def compare_cues(reference, suspect, ref_offset=0):
         ]  # fmt: skip
         if overlap:
             original = " ".join(r["text"] for r in overlap)
-            alerts += compare_text(original, cue["text"], cue["start_ms"] - ref_offset)
+            position = cue["start_ms"] - ref_offset
+            alerts += compare_text(original, cue["text"], position, check_words)
     return alerts
 
 
