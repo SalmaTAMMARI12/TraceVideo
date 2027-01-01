@@ -11,10 +11,10 @@ from tracevideo.align import align, fuse
 from tracevideo.db import connect
 from tracevideo.index import to_vector
 from tracevideo.media import probe
+from tracevideo.orbcheck import MIN_ORB, confirm_images
 from tracevideo.preprocess import extract_audio, extract_frames
 
 # Seuils de départ : à calibrer avec tracevideo.evaluate sur VOS données.
-MIN_VISUAL = 0.80
 MIN_AUDIO = 0.05
 MIN_AUDIO_VOTES = 8
 # Son du passage retrouvé (voir compare_audio). Valeurs mesurées sur des extraits
@@ -128,18 +128,20 @@ def search(path, method="cft", work_dir=None):
     """Détecte le type de fichier et lance la recherche adaptée."""
     path = Path(path)
     suffix = path.suffix.lower()
-    vis, aud, prints, duration = [], [], [], 0
+    vis, aud, prints, frames, duration = [], [], [], [], 0
     with tempfile.TemporaryDirectory() as tmp, connect() as db:
         work = Path(work_dir or tmp)
         if suffix in {".jpg", ".jpeg", ".png", ".bmp"}:
-            vis = search_frames(db, [(0, path)], method)
+            frames = [(0, path)]
+            vis = search_frames(db, frames, method)
         elif suffix in {".wav", ".mp3", ".flac", ".ogg", ".m4a"}:
             # Passage par ffmpeg : librosa ne sait pas lire le .m4a.
             prints = audio.fingerprint(audio.load(extract_audio(path, work / "a.wav")))
             aud = search_audio(db, prints)
         else:
             info = probe(path)
-            vis = search_frames(db, extract_frames(path, work / "frames"), method)
+            frames = extract_frames(path, work / "frames")
+            vis = search_frames(db, frames, method)
             duration = info["duration_ms"]
             if info["has_audio"]:
                 wav = extract_audio(path, work / "a.wav")
@@ -151,15 +153,21 @@ def search(path, method="cft", work_dir=None):
                 "SELECT title, source_url FROM videos WHERE id=%s", (c["video_id"],)
             ).fetchone()
             c["title"], c["source_url"] = row
+            c.update(
+                confirm_images(db, frames, c)
+                if frames
+                else {"orb": 0, "mirrored": False}
+            )
+            # Le score visuel propose ; ORB ou le son confirme.
+            c["confirmed"] = c["orb"] >= MIN_ORB or c["audio"] >= MIN_AUDIO
+        candidates.sort(key=lambda c: (not c["confirmed"], -c["score"]))
         audio_check = None
-        if duration and candidates and candidates[0]["visual"]:
+        if duration and candidates and candidates[0]["orb"] >= MIN_ORB:
             best = candidates[0]
             audio_check = compare_audio(
                 db, prints, best["video_id"], best["ref_start_ms"], duration
             )
-    # CLIP donne des scores élevés : seuil à régler sur vos données.
-    minimum = 0.92 if method == "clip" else MIN_VISUAL
-    found = any(c["visual"] >= minimum or c["audio"] >= MIN_AUDIO for c in candidates)
+    found = any(c["confirmed"] for c in candidates)
     return {
         "found": found,
         "candidates": candidates[:5],

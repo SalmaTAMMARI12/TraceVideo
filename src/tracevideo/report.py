@@ -1,7 +1,7 @@
 """Phases 7 à 9 : assemble la fiche de preuves."""
 
 from tracevideo.db import connect
-from tracevideo.orbcheck import verify_candidate
+from tracevideo.orbcheck import MIN_ORB
 from tracevideo.search import search
 from tracevideo.subtitles import parse_subtitles
 from tracevideo.verify import check_context, compare_cues, transcribe
@@ -43,10 +43,8 @@ def analyze(path, caption="", subtitles="", query_id=None):
         report["status"] = "Aucune source fiable dans l'archive"
         return report
     best = result["candidates"][0]
-    if path.suffix.lower() not in AUDIO_EXT and best["visual"]:
-        report["orb_inliers"] = verify_candidate(
-            path, best["video_id"], best["ref_start_ms"]
-        )
+    if path.suffix.lower() not in AUDIO_EXT:
+        report["orb_inliers"] = best["orb"]
     with connect() as db:
         row = db.execute(
             "SELECT title, location, event_date, publication_date, metadata_status "
@@ -83,7 +81,7 @@ def analyze(path, caption="", subtitles="", query_id=None):
     except Exception as exc:  # noqa: BLE001 - ex. vidéo sans piste audio
         report["warning"] = f"Transcription impossible : {type(exc).__name__}"
     if cues and reference:
-        offset = best.get("ref_start_ms", 0)
+        offset = best.get("audio_offset_ms", best["offset_ms"])
         # Mots remplacés : seulement avec un SRT fourni. Sans SRT, les deux textes
         # viennent de Whisper et leurs écarts sont surtout des erreurs d'écoute.
         report["anomalies"] += compare_cues(reference, cues, offset, bool(provided))
@@ -92,7 +90,7 @@ def analyze(path, caption="", subtitles="", query_id=None):
     elif not spoken:
         report["warning"] = "Pas de parole fiable détectée : texte non comparé."
     check = result["audio_check"]
-    if check and best["visual"] >= 0.9 and check["verdict"] in {"different", "absent"}:
+    if check and check["verdict"] in {"different", "absent"}:
         report["anomalies"].append(
             {
                 "type": "audio",
@@ -105,6 +103,27 @@ def analyze(path, caption="", subtitles="", query_id=None):
                 "justification": "Images retrouvées mais son non reconnu : "
                 f"{check['shared']} empreintes communes sur "
                 f"{check['expected']} attendues.",
+                "status": "to_verify",
+            }
+        )
+    images = None
+    if best["mirrored"]:
+        images = ("mirror", "image inversée", "Images retrouvées en miroir.")
+    elif suffix not in AUDIO_EXT and best["orb"] < MIN_ORB:
+        images = (
+            "image",
+            "images différentes",
+            "Son retrouvé mais images non reconnues, peut-être remplacées.",
+        )
+    if images:
+        report["anomalies"].append(
+            {
+                "type": images[0],
+                "position_ms": 0,
+                "original": "images de référence",
+                "suspect": images[1],
+                "score": best["visual"],
+                "justification": f"{images[2]} Points ORB : {best['orb']}.",
                 "status": "to_verify",
             }
         )

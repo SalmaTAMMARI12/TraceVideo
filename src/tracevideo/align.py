@@ -55,6 +55,10 @@ def fuse(visual, audio, lam=0.6):
             entry[name] = r["score"]
             entry.setdefault("ref_start_ms", r["ref_start_ms"])
             entry.setdefault("ref_end_ms", r["ref_end_ms"])
+            # Décalage requête -> référence ; celui du son est le plus précis.
+            entry.setdefault("offset_ms", r.get("offset_ms", 0))
+            if name == "audio":
+                entry["audio_offset_ms"] = r.get("offset_ms", 0)
     for e in merged.values():
         if visual and audio:
             e["score"] = round(lam * e["visual"] + (1 - lam) * e["audio"], 4)

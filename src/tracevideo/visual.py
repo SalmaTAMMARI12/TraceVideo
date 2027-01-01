@@ -50,11 +50,23 @@ def similarity(a, b):
     return float(sum(w * np.dot(a[k], b[k]) for k, w in WEIGHTS.items()))
 
 
-def orb_inliers(path_a, path_b):
+def _gray(path, width=480):
+    """Image grise à largeur fixe : une copie réduite reste comparable."""
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        return None
+    height = max(1, round(image.shape[0] * width / image.shape[1]))
+    return cv2.resize(image, (width, height))
+
+
+def orb_inliers(path_a, path_b, mirror=False):
     """Nombre de points ORB cohérents géométriquement (RANSAC)."""
     orb = cv2.ORB_create(1000)
-    a = cv2.imread(str(path_a), cv2.IMREAD_GRAYSCALE)
-    b = cv2.imread(str(path_b), cv2.IMREAD_GRAYSCALE)
+    a, b = _gray(path_a), _gray(path_b)
+    if a is None or b is None:  # fichier supprimé ou illisible
+        return 0
+    if mirror:
+        a = cv2.flip(a, 1)
     ka, da = orb.detectAndCompute(a, None)
     kb, db = orb.detectAndCompute(b, None)
     if da is None or db is None:

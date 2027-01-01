@@ -1,27 +1,27 @@
-"""Vérification géométrique ORB du meilleur candidat."""
+"""Confirmation d'un candidat par les points-clés ORB."""
 
-import subprocess
-import tempfile
-from pathlib import Path
-
-from tracevideo.db import connect
 from tracevideo.visual import orb_inliers
 
+# Mesuré sur 18 vidéos réelles : deux vidéos différentes ne dépassent pas 19 points.
+MIN_ORB = 25
 
-def verify_candidate(query, video_id, ref_ms):
-    """Compare la première image de la requête à l'image source la plus proche."""
-    with connect() as db:
+
+def confirm_images(db, frames, candidate):
+    """Compare 3 images de la requête (début, milieu, fin) au passage retrouvé.
+
+    Retourne {"orb": meilleur nombre de points, "mirrored": image inversée ?}.
+    """
+    normal, mirrored = 0, 0
+    for i in sorted({0, len(frames) // 2, len(frames) - 1}):
+        t_ms, path = frames[i]
         row = db.execute(
             "SELECT path FROM frames WHERE video_id=%s ORDER BY abs(t_ms - %s) LIMIT 1",
-            (video_id, ref_ms),
+            (candidate["video_id"], t_ms + candidate["offset_ms"]),
         ).fetchone()
-    if not row:
-        return None
-    with tempfile.TemporaryDirectory() as tmp:
-        frame = Path(tmp) / "q.jpg"
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(query), "-frames:v", "1", str(frame)],
-            check=True,
-            timeout=60,
-        )
-        return orb_inliers(frame, row[0])
+        if row:
+            normal = max(normal, orb_inliers(path, row[0]))
+            mirrored = max(mirrored, orb_inliers(path, row[0], mirror=True))
+    return {
+        "orb": max(normal, mirrored),
+        "mirrored": normal < MIN_ORB <= mirrored,
+    }
