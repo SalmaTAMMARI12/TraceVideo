@@ -45,7 +45,7 @@ def verdict(expected, obtained):
     if expected.startswith("anomaly:"):
         return "OK" if expected.split(":", 1)[1] in obtained else "ECHEC"
     if expected == "found_audio":
-        return "OK" if "audio" in obtained or "aucune_anomalie" in obtained else "ECHEC"
+        return "OK" if "audio" in obtained else "ECHEC"
     return "OK" if "aucune_anomalie" in obtained else "ECHEC"
 
 

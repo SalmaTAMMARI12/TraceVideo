@@ -99,7 +99,7 @@ def build(limit_seconds=30):
             "file": "copie_son_remplace.mp4",
             "caption": "",
             "subtitles": "",
-            "expected": "found_audio",
+            "expected": "found_audio" if refs[0][2] else "non_testable",
         }
     )
 

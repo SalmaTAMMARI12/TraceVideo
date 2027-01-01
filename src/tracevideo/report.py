@@ -64,13 +64,6 @@ def analyze(path, caption="", subtitles="", query_id=None):
                 (best["video_id"],),
             )
         ]
-        has_audio_fingerprints = (
-            db.execute(
-                "SELECT 1 FROM audio_fingerprints WHERE video_id=%s LIMIT 1",
-                (best["video_id"],),
-            ).fetchone()
-            is not None
-        )
     report["source"] = {k: str(v) if v else None for k, v in video.items()}
     report["anomalies"] = check_context(caption, video)
     suffix = path.suffix.lower()
@@ -98,20 +91,20 @@ def analyze(path, caption="", subtitles="", query_id=None):
         report["warning"] = "Pas de texte de référence : paroles non comparées."
     elif not spoken:
         report["warning"] = "Pas de parole fiable détectée : texte non comparé."
-    if (
-        has_audio_fingerprints
-        and suffix not in AUDIO_EXT | IMAGE_EXT
-        and best["visual"] >= 0.9
-        and best["audio"] < 0.02
-    ):
+    check = result["audio_check"]
+    if check and best["visual"] >= 0.9 and check["verdict"] in {"different", "absent"}:
         report["anomalies"].append(
             {
                 "type": "audio",
                 "position_ms": 0,
                 "original": "piste de référence",
-                "suspect": "piste différente ou absente",
+                "suspect": "piste absente ou muette"
+                if check["verdict"] == "absent"
+                else "piste différente",
                 "score": best["audio"],
-                "justification": "Images retrouvées mais son non reconnu.",
+                "justification": "Images retrouvées mais son non reconnu : "
+                f"{check['shared']} empreintes communes sur "
+                f"{check['expected']} attendues.",
                 "status": "to_verify",
             }
         )
